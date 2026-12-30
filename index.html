@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Online kar topu savaşı</title>
+<style>
+*{margin:0;box-sizing:border-box;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+body{background:#101a45;color:#fff;font-family:sans-serif;text-align:center}
+#menu{padding:24px;display:flex;flex-direction:column;align-items:center;gap:14px}
+button,input{font:700 1rem sans-serif;padding:12px 22px;border:0;border-radius:30px}
+button{background:#d9365e;color:#fff}
+input{text-align:center;text-transform:uppercase;width:12em;user-select:text;-webkit-user-select:text}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="menu">
+  <h1>❄️ Kar topu savaşı</h1>
+  <button id="kur">Oda kur</button>
+  <input id="kod" placeholder="oda kodu" maxlength="5">
+  <button id="katil">Odaya katıl</button>
+  <p id="durum" aria-live="polite"></p>
+</div>
+<canvas id="arena" hidden></canvas>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const arena = $("arena"), g = arena.getContext("2d");
+const ZEMIN = 300, CEKIM = 500, ON_EK = "runokami-kartopu-";
+let bag, kurucu, o, cek = null, olcek = 1, kx = 0, ky = 0, once = 0, sayac = 0;
+const durum = m => $("durum").textContent = m;
+
+// ---- Bağlantı: kurucu oyunu yönetir, katılan komut yollar ----
+function peerAc(id) {
+  const p = new Peer(id, window.PEER_AYAR || {});
+  p.on("error", e => durum(e.type === "peer-unavailable" ? "Böyle bir oda yok, kodu kontrol et." : "Bağlanamadı (" + e.type + "). Sayfayı yenile."));
+  return p;
+}
+function basla(c, ben) {
+  bag = c; kurucu = ben;
+  c.on("data", m => {
+    if (!kurucu) { if (m.durum) o = m.durum; return; }
+    if (m.at) firlat(1, m.at);
+    if (m.nisan !== undefined) o.p[1].nisan = m.nisan;
+    if (m.tekrar && bittiMi()) o = yeni();
+  });
+  c.on("close", () => { alert("Arkadaşının bağlantısı koptu."); location.href = location.pathname; });
+  const ac = () => { o = yeni(); $("menu").hidden = true; arena.hidden = false; requestAnimationFrame(dongu); };
+  c.open ? ac() : c.on("open", ac);
+}
+$("kur").onclick = () => {
+  const kod = Math.random().toString(36).slice(2, 7).toUpperCase();
+  const p = peerAc(ON_EK + kod);
+  $("kur").disabled = $("katil").disabled = true;
+  durum("Oda hazırlanıyor...");
+  p.on("open", () => {
+    durum("Oda kodu: " + kod + " (arkadaşına gönder, bu sayfayı kapatma)");
+    const link = location.href.split("?")[0] + "?oda=" + kod;
+    const b = document.createElement("button");
+    b.textContent = "Davet linkini kopyala";
+    b.onclick = () => navigator.clipboard.writeText(link).then(() => b.textContent = "Kopyalandı ✓");
+    $("menu").appendChild(b);
+  });
+  p.on("connection", c => { if (bag) return c.close(); basla(c, true); });
+};
+$("katil").onclick = () => {
+  const kod = $("kod").value.trim().toUpperCase();
+  if (!kod) return durum("Önce oda kodunu yaz.");
+  durum("Bağlanıyor...");
+  const p = peerAc();
+  p.on("open", () => basla(p.connect(ON_EK + kod), false));
+};
+const davet = new URLSearchParams(location.search).get("oda");
+if (davet) { $("kod").value = davet; durum("Davet hazır, 'Odaya katıl' butonuna bas."); }
+
+// ---- Oyun ----
+const duvar = x => [0,1,2].flatMap(s => [0,1].map(j => ({ x: x + j * 26, y: ZEMIN - 24 * (s + 1) })));
+const oyuncu = (x, d) => ({ x, can: 5, ayakta: 0, nisan: false, bekle: 0, duvar: duvar(d) });
+const yeni = () => ({ p: [oyuncu(90, 160), oyuncu(710, 590)], toplar: [] });
+const bittiMi = () => o.p.some(p => p.can < 1);
+function firlat(n, v) {
+  const p = o.p[n];
+  if (p.bekle > 0 || bittiMi()) return;
+  p.bekle = 0.8; p.ayakta = 0.6;
+  o.toplar.push({ x: n ? 690 : 110, y: 220, vx: v.vx, vy: v.vy, n });
+}
+function guncelle(dt) {
+  if (bittiMi()) return;
+  for (const p of o.p) { p.ayakta -= dt; p.bekle -= dt; }
+  for (const t of o.toplar) {
+    t.vy += CEKIM * dt; t.x += t.vx * dt; t.y += t.vy * dt;
+    const h = o.p[1 - t.n];
+    const i = h.duvar.findIndex(b => t.x > b.x - 5 && t.x < b.x + 31 && t.y > b.y - 5 && t.y < b.y + 29);
+    const ust = ZEMIN - (h.ayakta > 0 || h.nisan ? 100 : 60);
+    if (i >= 0) { h.duvar.splice(i, 1); t.yok = true; }
+    else if (Math.abs(t.x - h.x) < 26 && t.y > ust && t.y < ZEMIN) { h.can--; t.yok = true; }
+    if (t.y > ZEMIN || t.x < -50 || t.x > 850) t.yok = true;
+  }
+  o.toplar = o.toplar.filter(t => !t.yok);
+}
+
+// ---- Kontrol: geriye çek, bırak ----
+const nokta = e => ({ x: (e.clientX - kx) / olcek, y: (e.clientY - ky) / olcek });
+const nisanBildir = a => { if (kurucu) o.p[0].nisan = a; else bag.send({ nisan: a }); };
+function hiz() {
+  const vx = (cek.bas.x - cek.son.x) * 5, vy = (cek.bas.y - cek.son.y) * 5;
+  const s = Math.min(1, 750 / (Math.hypot(vx, vy) || 1));
+  return { vx: vx * s, vy: vy * s };
+}
+arena.onpointerdown = e => {
+  if (bittiMi()) { if (kurucu) o = yeni(); else bag.send({ tekrar: true }); return; }
+  arena.setPointerCapture(e.pointerId);
+  cek = { bas: nokta(e), son: nokta(e) }; nisanBildir(true);
+};
+arena.onpointermove = e => { if (cek) cek.son = nokta(e); };
+arena.onpointerup = () => {
+  if (!cek) return;
+  const v = hiz(); cek = null; nisanBildir(false);
+  if (Math.hypot(v.vx, v.vy) < 100) return;
+  if (kurucu) firlat(0, v); else bag.send({ at: v });
+};
+arena.onpointercancel = () => { cek = null; nisanBildir(false); };
+
+// ---- Çizim ----
+const daire = (x, y, r, renk) => { g.fillStyle = renk; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); };
+const sekil = (renk, ...n) => { g.fillStyle = renk; g.beginPath(); n.forEach(p => g.lineTo(...p)); g.fill(); };
+const yazi = (m, x, y, b, renk = "#fff") => { g.fillStyle = renk; g.font = "700 " + b + "px sans-serif"; g.textAlign = "center"; g.fillText(m, x, y); };
+function kiz(x, y) {
+  g.fillStyle = "#34406b"; g.fillRect(x - 14, y - 22, 11, 22); g.fillRect(x + 3, y - 22, 11, 22);
+  daire(x - 3, y - 72, 21, "#f4cf5d"); g.fillRect(x - 23, y - 72, 18, 32);
+  sekil("#2e8b57", [x-18,y-56], [x+18,y-56], [x+23,y-20], [x-23,y-20]);
+  daire(x + 2, y - 70, 16, "#ffdcc2"); daire(x + 8, y - 72, 2.5, "#3a2d63");
+  g.fillStyle = "#d62839"; g.fillRect(x - 16, y - 58, 34, 9); g.fillRect(x - 16, y - 55, 9, 24);
+  g.beginPath(); g.ellipse(x - 1, y - 86, 22, 10, -0.15, 0, 7); g.fill(); daire(x - 3, y - 97, 4, "#d62839");
+}
+function adam(x, y) {
+  daire(x, y - 22, 25, "#fff"); daire(x, y - 54, 19, "#fff"); daire(x, y - 80, 14, "#fff");
+  daire(x - 8, y - 83, 2.5, "#222"); daire(x, y - 84, 2.5, "#222");
+  sekil("#ff8c2b", [x-6,y-79], [x-27,y-76], [x-6,y-73]);
+  g.fillStyle = "#222"; g.fillRect(x - 15, y - 94, 30, 4); g.fillRect(x - 9, y - 110, 18, 18);
+}
+function dongu(simdi) {
+  const dt = Math.min((simdi - once) / 1000 || 0, 0.04); once = simdi;
+  if (kurucu) { guncelle(dt); if (++sayac % 2 === 0) bag.send({ durum: o }); }
+  const W = arena.width = innerWidth, H = arena.height = innerHeight;
+  requestAnimationFrame(dongu);
+  if (H > W) return yazi("Telefonu yan çevir 📱", W / 2, H / 2, 22);
+  olcek = Math.min(W / 800, H / 360); kx = (W - 800 * olcek) / 2; ky = (H - 360 * olcek) / 2;
+  g.setTransform(olcek, 0, 0, olcek, kx, ky);
+  g.fillStyle = "#1b2a5e"; g.fillRect(0, 0, 800, 360);
+  o.p.forEach((p, n) => (n ? adam : kiz)(p.x, ZEMIN + (p.ayakta > 0 || p.nisan ? 0 : 40)));
+  g.fillStyle = "#eef4ff"; g.fillRect(0, ZEMIN, 800, 60);
+  for (const p of o.p) for (const b of p.duvar) {
+    g.fillStyle = "#dbe9ff"; g.fillRect(b.x, b.y, 26, 24);
+    g.strokeStyle = "#8fadd9"; g.strokeRect(b.x, b.y, 26, 24);
+  }
+  for (const t of o.toplar) daire(t.x, t.y, 9, "#fff");
+  const ben = kurucu ? 0 : 1;
+  if (cek) {
+    const v = hiz(), x0 = ben ? 690 : 110;
+    for (let s = 0.08; s < 0.6; s += 0.08) daire(x0 + v.vx * s, 220 + v.vy * s + CEKIM * s * s / 2, 3, "#ffd98a");
+  }
+  o.p.forEach((p, n) => yazi((n === ben ? "Sen " : "Rakip ") + "❤️".repeat(Math.max(p.can, 0)), n ? 670 : 130, 32, 16));
+  yazi("Geriye çek, nişan al, bırak", 400, 335, 15, "#2a2150");
+  if (bittiMi()) {
+    yazi(o.p[ben].can > 0 ? "Kazandın! 🏆" : "Kaybettin ⛄", 400, 130, 34);
+    yazi("Rövanş için dokun", 400, 170, 17);
+  }
+}
+</script>
+</body>
+</html>
